@@ -1,0 +1,71 @@
+// Donchian Breakout
+// Pine Script Starter Library, by Jas Jewani. MIT License.
+//
+// IDEA:       Buy a new 55-bar high in an uptrend, leave on a new 20-bar low.
+// WORKS IN:   Markets that make a few very large moves.
+// STRUGGLES:  Choppy ranges. Most trades lose, and a few big winners must pay for them.
+//
+// Signals are read on the bar close and filled on the next bar's open.
+// Educational code. Not financial advice. Read docs/backtest-checklist.md first.
+
+//@version=6
+strategy("Donchian Breakout", overlay=true, pyramiding=0, initial_capital=10000,
+     commission_type=strategy.commission.percent, commission_value=0.1, slippage=2,
+     calc_on_every_tick=false, process_orders_on_close=false)
+
+// ---------- 1. Settings ----------
+entryLen     = input.int(55, "Entry: highest high of last N bars", minval=2, group="Strategy")
+exitLen      = input.int(20, "Exit: lowest low of last N bars", minval=2, group="Strategy")
+trendLen     = input.int(200, "Trend filter EMA", minval=1, group="Strategy")
+riskPct      = input.float(1.0, "Risk per trade (% of equity)", minval=0.1, maxval=5.0, step=0.1, group="Risk")
+stopMult     = input.float(2.0, "Stop distance (x ATR)", minval=0.5, step=0.25, group="Risk")
+atrLen       = input.int(20, "ATR length", minval=1, group="Risk")
+maxPosPct    = input.float(95.0, "Largest position (% of equity)", minval=1.0, maxval=100.0, group="Risk", tooltip="Below 100 means no leverage, with a little cash kept back for costs and price gaps.")
+maxDrawdown  = input.float(25.0, "Stop trading after this drawdown (%)", minval=1.0, maxval=100.0, group="Risk")
+startTime    = input.time(timestamp("01 Jan 2015 00:00 +0000"), "Test from", group="Test period")
+endTime      = input.time(timestamp("31 Dec 2099 00:00 +0000"), "Test until", group="Test period")
+
+// ---------- 2. Indicators ----------
+atrValue = ta.atr(atrLen)
+// [1] uses the channel as it stood BEFORE this bar, so a bar cannot break its own high.
+upperBand = ta.highest(high, entryLen)[1]
+lowerBand = ta.lowest(low, exitLen)[1]
+trendEma  = ta.ema(close, trendLen)
+
+// ---------- 3. Rules ----------
+entrySignal = close > upperBand and close > trendEma
+exitSignal  = close < lowerBand
+
+// ---------- 4. Risk control ----------
+// Closes everything and stops for good once the drawdown limit is hit.
+strategy.risk.max_drawdown(maxDrawdown, strategy.percent_of_equity)
+
+inTestPeriod = time >= startTime and time <= endTime
+stopDistance = stopMult * atrValue
+equityNow    = strategy.convert_to_symbol(strategy.equity)
+
+// Size so that hitting the stop loses about riskPct of equity...
+riskQty  = equityNow * riskPct / 100 / (stopDistance * syminfo.pointvalue)
+// ...but never hold more than maxPosPct of equity.
+capQty   = equityNow * maxPosPct / 100 / (close * syminfo.pointvalue)
+tradeQty = math.min(riskQty, capQty)
+
+// ---------- 5. Orders ----------
+var float stopPrice = na
+isFlat   = strategy.position_size == 0
+goLong   = entrySignal and isFlat and inTestPeriod and stopDistance > 0 and tradeQty > 0
+
+if goLong
+    stopPrice := close - stopDistance
+    strategy.entry("Long", strategy.long, qty=tradeQty, alert_message="Donchian Breakout: enter long")
+    // The stop is fixed at entry. It does not move.
+    strategy.exit("Stop", from_entry="Long", stop=stopPrice, comment_loss="Stop", alert_message="Donchian Breakout: stop hit")
+
+if strategy.position_size > 0 and (exitSignal or time > endTime)
+    strategy.close("Long", comment="Exit rule", alert_message="Donchian Breakout: exit long")
+
+// ---------- 6. Chart ----------
+plot(upperBand, "Entry channel", color=color.teal)
+plot(lowerBand, "Exit channel", color=color.orange)
+plot(trendEma, "Trend EMA", color=color.gray)
+plot(strategy.position_size > 0 ? stopPrice : na, "Stop", color=color.red, style=plot.style_linebr)
